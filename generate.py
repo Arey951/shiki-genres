@@ -1,4 +1,3 @@
-import html
 import json
 import time
 import urllib.parse
@@ -21,9 +20,7 @@ START_URL = "https://shikimori.one"
 def get_json(url):
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        final_url = resp.geturl()
-        body = json.loads(resp.read().decode("utf-8"))
-        return body, final_url
+        return json.loads(resp.read().decode("utf-8")), resp.geturl()
 
 
 def post_graphql(base_url, query, variables):
@@ -38,15 +35,19 @@ def post_graphql(base_url, query, variables):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def css_escape(text):
+    return str(text).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def fetch_genres():
     nick = urllib.parse.quote(SHIKI_NICKNAME)
     user, final_url = get_json(f"{START_URL}/api/users/{nick}?is_nickname=1")
     parsed = urllib.parse.urlparse(final_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     user_id = user["id"]
-    print(f"Активный домен: {base_url} | Пользователь: {user.get('nickname')} (ID: {user_id})")
 
     anime_ids = []
+    anime_scores = {}
     page = 1
     while True:
         rates, _ = get_json(
@@ -54,19 +55,25 @@ def fetch_genres():
         )
         if not rates:
             break
-        anime_ids.extend(str(r["target_id"]) for r in rates if r.get("target_id"))
+        for r in rates:
+            tid = r.get("target_id")
+            if tid:
+                sid = str(tid)
+                anime_ids.append(sid)
+                anime_scores[sid] = r.get("score") or 0
         if len(rates) < 1000:
             break
         page += 1
         time.sleep(0.35)
 
-    print(f"Найдено просмотренных аниме: {len(anime_ids)}")
+    anime_ids = list(dict.fromkeys(anime_ids))
     if not anime_ids:
-        raise RuntimeError(
-            "Список просмотренных аниме пуст или закрыт в настройках приватности профиля."
-        )
+        raise RuntimeError("Список просмотренных аниме пуст или закрыт настройками приватности.")
 
     counts = Counter()
+    score_sums = Counter()
+    score_counts = Counter()
+
     query = """
     query($ids: String) {
       animes(ids: $ids, limit: 50) {
@@ -81,64 +88,55 @@ def fetch_genres():
         if data.get("errors"):
             raise RuntimeError(f"Ошибка GraphQL: {data['errors']}")
 
-        animes = (data.get("data") or {}).get("animes") or []
-        for anime in animes:
+        for anime in (data.get("data") or {}).get("animes") or []:
+            aid = str(anime.get("id") or "")
+            score = anime_scores.get(aid, 0)
+            seen = set()
             for g in anime.get("genres") or []:
                 kind = str(g.get("kind") or "").lower()
                 if ONLY_GENRES and kind and kind != "genre":
                     continue
                 label = g.get("russian") or g.get("name")
-                if label:
+                if label and label not in seen:
+                    seen.add(label)
                     counts[label] += 1
+                    if score > 0:
+                        score_sums[label] += score
+                        score_counts[label] += 1
         time.sleep(0.35)
 
-    print(f"Собрано уникальных жанров: {len(counts)} | Топ: {counts.most_common(TOP_N)}")
     if not counts:
         raise RuntimeError("Не удалось получить жанры от API Shikimori.")
 
-    return counts.most_common(TOP_N)
+    result = []
+    for name, count in counts.most_common(TOP_N):
+        avg = f"★ {score_sums[name] / score_counts[name]:.1f}" if score_counts[name] else "★ —"
+        result.append((name, count, avg))
+    return result
 
 
-def build_svg(top_genres):
-    width = 560
-    row_h = 30
-    height = max(len(top_genres) * row_h + 12, 48)
+def build_css(top_genres):
     max_val = top_genres[0][1] if top_genres else 1
-    bar_x = 148
-    max_bar_w = 355
+    lines = ["/* Auto-generated Shikimori genre stats */"]
 
-    rows = []
-    for idx, (name, count) in enumerate(top_genres):
-        y = 8 + idx * row_h
-        bar_w = max(8, round((count / max_val) * max_bar_w))
-        grad = "url(#barTop)" if idx == 0 else "url(#barMid)"
-        label_color = "#ffa247" if idx == 0 else "#ccd3e0"
-        safe_name = html.escape(name)
-
-        rows.append(
-            f'<text x="4" y="{y + 15}" fill="{label_color}" font-size="13" font-weight="700">{safe_name}</text>'
-            f'<rect x="{bar_x}" y="{y + 3}" width="{bar_w}" height="15" rx="7.5" fill="{grad}"/>'
-            f'<text x="{width - 6}" y="{y + 15}" text-anchor="end" fill="#f6f8fc" font-size="12" font-weight="700">{count}</text>'
+    for idx, (name, count, avg) in enumerate(top_genres, start=1):
+        pct = max(4, round((count / max_val) * 100, 1))
+        lines.append(
+            f".auto-genres .ag-row:nth-of-type({idx}) {{\n"
+            f'  --g-name: "{css_escape(name)}";\n'
+            f"  --g-width: {pct}%;\n"
+            f'  --g-count: "{count}";\n'
+            f'  --g-score: "{css_escape(avg)}";\n'
+            f"}}"
         )
 
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
-  <defs>
-    <linearGradient id="barTop" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#ffa247" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#ffa247" stop-opacity="0.95"/>
-    </linearGradient>
-    <linearGradient id="barMid" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#9288b0" stop-opacity="0.38"/>
-      <stop offset="100%" stop-color="#b4aad0" stop-opacity="0.88"/>
-    </linearGradient>
-  </defs>
-  <g font-family="Comfortaa, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
-    {"".join(rows)}
-  </g>
-</svg>'''
+    if len(top_genres) < TOP_N:
+        lines.append(f".auto-genres .ag-row:nth-of-type(n+{len(top_genres) + 1}) {{ display: none !important; }}")
+
+    return "\n\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":
-    svg = build_svg(fetch_genres())
-    with open("genres.svg", "w", encoding="utf-8") as f:
-        f.write(svg)
+    css = build_css(fetch_genres())
+    with open("genres.css", "w", encoding="utf-8") as f:
+        f.write(css)
