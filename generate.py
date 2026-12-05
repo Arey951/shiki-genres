@@ -12,31 +12,59 @@ ONLY_GENRES = True                        # True = только жанры, Fals
 
 HEADERS = {
     "User-Agent": "ShikiGenreStats/1.0",
+    "Accept": "application/json",
     "Content-Type": "application/json",
 }
-BASE_URL = "https://shikimori.io"
+START_URL = "https://shikimori.one"
 
 
 def get_json(url):
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        final_url = resp.geturl()
+        body = json.loads(resp.read().decode("utf-8"))
+        return body, final_url
 
 
-def post_graphql(query, variables):
+def post_graphql(base_url, query, variables):
     payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
-    req = urllib.request.Request(f"{BASE_URL}/api/graphql", data=payload, headers=HEADERS, method="POST")
+    req = urllib.request.Request(
+        f"{base_url}/api/graphql",
+        data=payload,
+        headers=HEADERS,
+        method="POST",
+    )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def fetch_genres():
     nick = urllib.parse.quote(SHIKI_NICKNAME)
-    user = get_json(f"{BASE_URL}/api/users/{nick}?is_nickname=1")
+    user, final_url = get_json(f"{START_URL}/api/users/{nick}?is_nickname=1")
+    parsed = urllib.parse.urlparse(final_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}"
     user_id = user["id"]
+    print(f"Активный домен: {base_url} | Пользователь: {user.get('nickname')} (ID: {user_id})")
 
-    rates = get_json(f"{BASE_URL}/api/v2/user_rates?user_id={user_id}&target_type=Anime&status=completed")
-    anime_ids = [str(r["target_id"]) for r in rates if r.get("target_id")]
+    anime_ids = []
+    page = 1
+    while True:
+        rates, _ = get_json(
+            f"{base_url}/api/v2/user_rates?user_id={user_id}&target_type=Anime&status=completed&limit=1000&page={page}"
+        )
+        if not rates:
+            break
+        anime_ids.extend(str(r["target_id"]) for r in rates if r.get("target_id"))
+        if len(rates) < 1000:
+            break
+        page += 1
+        time.sleep(0.35)
+
+    print(f"Найдено просмотренных аниме: {len(anime_ids)}")
+    if not anime_ids:
+        raise RuntimeError(
+            "Список просмотренных аниме пуст или закрыт в настройках приватности профиля."
+        )
 
     counts = Counter()
     query = """
@@ -49,15 +77,24 @@ def fetch_genres():
     """
     for i in range(0, len(anime_ids), 50):
         batch = ",".join(anime_ids[i : i + 50])
-        data = post_graphql(query, {"ids": batch})
-        for anime in data.get("data", {}).get("animes", []):
-            for g in anime.get("genres", []):
-                if ONLY_GENRES and g.get("kind") and g["kind"] != "genre":
+        data = post_graphql(base_url, query, {"ids": batch})
+        if data.get("errors"):
+            raise RuntimeError(f"Ошибка GraphQL: {data['errors']}")
+
+        animes = (data.get("data") or {}).get("animes") or []
+        for anime in animes:
+            for g in anime.get("genres") or []:
+                kind = str(g.get("kind") or "").lower()
+                if ONLY_GENRES and kind and kind != "genre":
                     continue
                 label = g.get("russian") or g.get("name")
                 if label:
                     counts[label] += 1
         time.sleep(0.35)
+
+    print(f"Собрано уникальных жанров: {len(counts)} | Топ: {counts.most_common(TOP_N)}")
+    if not counts:
+        raise RuntimeError("Не удалось получить жанры от API Shikimori.")
 
     return counts.most_common(TOP_N)
 
