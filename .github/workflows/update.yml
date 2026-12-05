@@ -17,9 +17,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: python generate.py
-      - name: Commit updated SVG
+      - name: Commit updated CSS
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add genres.svg
-          git diff --staged --quiet || (git commit -m "Update genres.svg" && git push)
+          git add genres.css
+          git diff --staged --quiet || (git commit -m "Update genres.css" && git push)
