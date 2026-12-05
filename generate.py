@@ -6,7 +6,7 @@ import urllib.request
 from collections import Counter
 
 # === НАСТРОЙКИ ===
-SHIKI_NICKNAME = Αrey  # Замените на свой ник
+SHIKI_NICKNAME = "Αrey"  # Замените на свой ник
 TOP_N = 8                                 # Сколько жанров показывать
 ONLY_GENRES = True                        # True = только жанры, False = жанры + темы и демография
 
